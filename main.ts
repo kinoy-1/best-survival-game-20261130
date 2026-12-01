@@ -8,7 +8,7 @@
 // Outside the grader, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
@@ -18,11 +18,43 @@ const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Clear only the contents of the output directories we own, never the
 // output directory itself (the grader hands us a fresh /output; deleting
-// it would break the run that follows).
+// it would break the run that follows). The copies a previous run left
+// behind are read-only (the repository is read-only), so a plain remove
+// can fail with EACCES: make the entry writable first, then remove it.
+function forceRemove(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EACCES') throw err;
+    makeWritable(path);
+    // The entry may sit in a read-only directory (the copies keep the
+    // repository's modes): open its parent as well, then remove again.
+    try {
+      chmodSync(join(path, '..'), 0o755);
+    } catch {
+      // A parent that cannot be opened is reported by the remove below.
+    }
+    rmSync(path, { recursive: true, force: true });
+  }
+}
+
+function makeWritable(path: string): void {
+  // Walk the entry bottom-up: a read-only directory cannot be emptied
+  // until its children are writable, and a file cannot be unlinked from
+  // a read-only directory.
+  const st = lstatSync(path);
+  if (st.isDirectory()) {
+    for (const entry of readdirSync(path)) makeWritable(join(path, entry));
+    chmodSync(path, 0o755);
+  } else {
+    chmodSync(path, 0o644);
+  }
+}
+
 function clearDirContents(dir: string): void {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir)) {
-    rmSync(join(dir, entry), { recursive: true, force: true });
+    forceRemove(join(dir, entry));
   }
 }
 
@@ -60,7 +92,7 @@ try {
 // directory listings and each screenshot's first 8 bytes, and never
 // writes anything.
 
-import { closeSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, openSync, readSync } from 'node:fs';
 
 function dossierRefusals(dir: string, caps: DossierCaps): string[] {
   const found: string[] = [];
